@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POI’s langs je route</title>
+<style>
+:root{--bg:#f2f5f3;--card:#fff;--ink:#14231f;--mute:#5b6b66;--line:#d6dfdb;--accent:#0b6b5a;--accent-ink:#fff;--mark:#e8a800;--chip:#e3ece8;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#101a17;--card:#18261f;--ink:#e6efeb;--mute:#93a69f;--line:#2a3d36;--accent:#3fbf9f;--accent-ink:#06201a;--mark:#f0b92a;--chip:#223630;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px;max-width:900px;margin:0 auto}
+h1{font-size:1.5rem;margin:8px 0 4px;letter-spacing:-.01em}
+.sub{color:var(--mute);margin:0 0 16px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+label{display:flex;flex-direction:column;gap:4px;font-size:.88rem;color:var(--mute)}
+input[type=number],input[type=file],select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
+input[type=number]{width:120px}
+button{font:inherit;font-weight:600;background:var(--accent);color:var(--accent-ink);border:0;border-radius:6px;padding:10px 16px;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line);padding:4px 10px;font-weight:500;font-size:.85rem}
+:focus-visible{outline:3px solid var(--mark);outline-offset:2px}
+#status{margin:8px 0 0;color:var(--mute);font-size:.92rem;min-height:1.3em}
+#status.err{color:#c0392b}
+progress{width:100%;height:6px;margin-top:8px;display:none}
+#results{display:none}
+.filters{position:sticky;top:0;z-index:5;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--chip);border:1px solid var(--line);border-radius:99px;padding:4px 10px;font-size:.86rem;cursor:pointer;user-select:none}
+.chip input{accent-color:var(--accent);margin:0}
+.count{margin:6px 2px 10px;color:var(--mute);font-size:.92rem}
+.poi{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--accent);border-radius:8px;padding:12px 14px;margin-bottom:10px}
+.poi .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.poi .type{font-size:.82rem;color:var(--accent);font-weight:700}
+.poi .name{font-size:1.08rem;font-weight:650}
+.poi .km{font-weight:700;white-space:nowrap}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;margin:6px 0;color:var(--mute);font-size:.9rem}
+.meta b{color:var(--ink);font-weight:600}
+.hours{font-size:.9rem;margin:6px 0}
+.hours .none{color:var(--mute);font-style:italic}
+a.maps{display:inline-block;margin-top:4px;color:var(--accent);font-weight:600}
+.note{font-size:.82rem;color:var(--mute);margin-top:12px}
+</style>
+</head>
+<body>
+<h1>POI’s langs je route</h1>
+<p class="sub">Laad een GPX-bestand en zie wat er onderweg te vinden is. Gegevens komen van OpenStreetMap.</p>
+
+<div class="panel">
+  <div class="row">
+    <label>GPX-bestand<input type="file" id="gpx" accept=".gpx,application/gpx+xml,text/xml"></label>
+    <label>Max. afstand tot route (m)<input type="number" id="radius" min="50" max="20000" step="50" placeholder="bijv. 1000"></label>
+    <button id="go" disabled>Zoek POI’s</button>
+  </div>
+  <p id="status"></p>
+  <progress id="prog" value="0" max="1"></progress>
+</div>
+
+<div id="results">
+  <div class="filters">
+    <div class="row">
+      <label>Vanaf km<input type="number" id="from" min="0" step="1" placeholder="0"></label>
+      <label>Tot km<input type="number" id="to" min="0" step="1" placeholder="einde"></label>
+      <label>Sorteer op
+        <select id="sort">
+          <option value="route">Volgorde langs de route</option>
+          <option value="dist">Afstand tot de route</option>
+        </select>
+      </label>
+    </div>
+    <div class="chips" id="chips"></div>
+  </div>
+  <div class="count" id="count"></div>
+  <div id="list"></div>
+  <p class="note">Openingstijden komen uit OpenStreetMap en ontbreken bij veel plekken. Controleer ze via de Google Maps-link. Afstanden zijn hemelsbreed vanaf de dichtstbijzijnde plek op de route.</p>
+</div>
+
+<script>
+const CATS={
+  supermarkt:'Supermarkt',buurtwinkel:'Buurtwinkel',bakker:'Bakker',restaurant:'Restaurant',fastfood:'Snackbar / fastfood',
+  cafe:'Café / kroeg',hotel:'Hotel',pension:'B&B / pension / hostel',camping:'Camping',drinkwater:'Drinkwater',
+  fietswinkel:'Fietswinkel',apotheek:'Apotheek'
+};
+const $=id=>document.getElementById(id);
+let route=null, thin=null, pois=[], total=0;
+
+function classify(t){
+  const s=t.shop,a=t.amenity,u=t.tourism;
+  if(s==='supermarket')return'supermarkt';
+  if(s==='convenience')return'buurtwinkel';
+  if(s==='bakery')return'bakker';
+  if(s==='bicycle')return'fietswinkel';
+  if(a==='restaurant')return'restaurant';
+  if(a==='fast_food')return'fastfood';
+  if(a==='cafe'||a==='pub')return'cafe';
+  if(a==='drinking_water')return t.drinking_water==='no'?null:'drinkwater';
+  if(a==='pharmacy')return'apotheek';
+  if(u==='hotel'||u==='motel')return'hotel';
+  if(u==='guest_house'||u==='hostel'||u==='apartment')return'pension';
+  if(u==='camp_site')return'camping';
+  return null;
+}
+function hav(a,b,c,d){const R=6371000,r=Math.PI/180,x=(c-a)*r,y=(d-b)*r;
+  const h=Math.sin(x/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin(y/2)**2;return 2*R*Math.asin(Math.sqrt(h));}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function status(msg,err){const e=$('status');e.textContent=msg;e.className=err?'err':'';}
+
+$('gpx').addEventListener('change',async e=>{
+  const f=e.target.files[0];route=null;pois=[];$('results').style.display='none';
+  if(!f){updateGo();return;}
+  try{
+    const doc=new DOMParser().parseFromString(await f.text(),'application/xml');
+    let nodes=[...doc.getElementsByTagName('trkpt')];
+    if(!nodes.length)nodes=[...doc.getElementsByTagName('rtept')];
+    const pts=nodes.map(n=>[+n.getAttribute('lat'),+n.getAttribute('lon')]).filter(p=>isFinite(p[0])&&isFinite(p[1]));
+    if(pts.length<2)throw new Error('Geen route gevonden in dit bestand.');
+    const cum=[0];
+    for(let i=1;i<pts.length;i++)cum.push(cum[i-1]+hav(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1]));
+    total=cum[cum.length-1];
+    route={pts,cum};
+    // verdunde route (±50 m) voor afstandsberekening
+    thin=thinRoute(50);
+    status(`Route geladen: ${(total/1000).toFixed(1)} km, ${pts.length} punten.`);
+  }catch(err){route=null;status(err.message||'Kon het bestand niet lezen.',true);}
+  updateGo();
+});
+$('radius').addEventListener('input',updateGo);
+function updateGo(){$('go').disabled=!(route&&+$('radius').value>=50);}
+
+function thinRoute(minM){
+  const {pts,cum}=route;const out=[{la:pts[0][0],lo:pts[0][1],d:0}];let last=0;
+  for(let i=1;i<pts.length;i++){
+    if(cum[i]-cum[last]>=minM||i===pts.length-1){out.push({la:pts[i][0],lo:pts[i][1],d:cum[i]});last=i;}
+  }
+  return out;
+}
+
+const ENDPOINTS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+async function overpass(q){
+  let lastErr;
+  for(let round=0;round<3;round++){
+    for(const url of ENDPOINTS){
+      try{
+        const r=await fetch(url,{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}});
+        if(r.ok)return await r.json();
+        lastErr=new Error('Overpass antwoordde met status '+r.status);
+      }catch(e){lastErr=e;}
+    }
+    await new Promise(r=>setTimeout(r,2500*(round+1)));
+  }
+  throw lastErr;
+}
+
+$('go').addEventListener('click',async()=>{
+  const R=+$('radius').value;
+  $('go').disabled=true;$('results').style.display='none';
+  const prog=$('prog');prog.style.display='block';
+  try{
+    // punten voor de zoekopdracht: min. afstand tussen punten schaalt mee met de straal
+    const spacing=Math.max(250,R*0.5);
+    const q=thinRoute(spacing).map(p=>[p.la.toFixed(5),p.lo.toFixed(5)]);
+    const CH=60,chunks=[];
+    for(let i=0;i<q.length-1;i+=CH-1)chunks.push(q.slice(i,i+CH));
+    prog.max=chunks.length;prog.value=0;
+    const seen=new Map();
+    for(let i=0;i<chunks.length;i++){
+      status(`POI’s zoeken… deel ${i+1} van ${chunks.length}`);
+      const around=`(around:${R},${chunks[i].map(p=>p.join(',')).join(',')})`;
+      const query=`[out:json][timeout:90];(`+
+        `nwr${around}[shop~"^(supermarket|convenience|bakery|bicycle)$"];`+
+        `nwr${around}[amenity~"^(restaurant|fast_food|cafe|pub|drinking_water|pharmacy)$"];`+
+        `nwr${around}[tourism~"^(hotel|motel|guest_house|hostel|apartment|camp_site)$"];`+
+        `);out center tags;`;
+      const data=await overpass(query);
+      for(const el of data.elements||[]){
+        const key=el.type+el.id;if(seen.has(key))continue;
+        const t=el.tags||{};const cat=classify(t);if(!cat)continue;
+        const la=el.lat??el.center?.lat,lo=el.lon??el.center?.lon;if(la==null)continue;
+        seen.set(key,{key,cat,name:t.name||'',tags:t,la,lo});
+      }
+      prog.value=i+1;
+      if(i<chunks.length-1)await new Promise(r=>setTimeout(r,800));
+    }
+    status('Afstanden berekenen…');
+    await new Promise(r=>setTimeout(r,20));
+    pois=[];
+    for(const p of seen.values()){
+      const m=nearest(p.la,p.lo);
+      if(m.dist<=R*1.02){p.dist=m.dist;p.km=m.d/1000;p.toEnd=(total-m.d)/1000;pois.push(p);}
+    }
+    status(`Klaar: ${pois.length} POI’s binnen ${R} m van de route.`);
+    buildChips();render();
+    $('results').style.display='block';
+  }catch(err){
+    status('Zoeken mislukt: '+(err.message||err)+'. Controleer je internetverbinding en probeer opnieuw.',true);
+  }finally{prog.style.display='none';updateGo();}
+});
+
+function nearest(la,lo){
+  const k=Math.cos(la*Math.PI/180),M=111320;
+  let best=Infinity,bestD=0;
+  const P=thin;
+  for(let i=0;i<P.length-1;i++){
+    const a=P[i],b=P[i+1];
+    const lim=best/M;
+    if(a.la-la>lim&&b.la-la>lim)continue;
+    if(la-a.la>lim&&la-b.la>lim)continue;
+    const ax=(a.lo-lo)*k*M,ay=(a.la-la)*M,bx=(b.lo-lo)*k*M,by=(b.la-la)*M;
+    const dx=bx-ax,dy=by-ay,L=dx*dx+dy*dy;
+    let t=L?(-(ax*dx+ay*dy))/L:0;t=Math.max(0,Math.min(1,t));
+    const px=ax+t*dx,py=ay+t*dy,d=Math.hypot(px,py);
+    if(d<best){best=d;bestD=a.d+t*(b.d-a.d);}
+  }
+  return{dist:best,d:bestD};
+}
+
+function buildChips(){
+  const counts={};pois.forEach(p=>counts[p.cat]=(counts[p.cat]||0)+1);
+  const box=$('chips');box.innerHTML='';
+  for(const [k,l] of Object.entries(CATS)){
+    if(!counts[k])continue;
+    const c=document.createElement('label');c.className='chip';
+    c.innerHTML=`<input type="checkbox" value="${k}" checked> ${esc(l)} (${counts[k]})`;
+    c.querySelector('input').addEventListener('change',render);
+    box.appendChild(c);
+  }
+  const all=document.createElement('button');all.className='ghost';all.textContent='Alles';
+  all.onclick=()=>{box.querySelectorAll('input').forEach(i=>i.checked=true);render();};
+  const none=document.createElement('button');none.className='ghost';none.textContent='Geen';
+  none.onclick=()=>{box.querySelectorAll('input').forEach(i=>i.checked=false);render();};
+  box.append(all,none);
+}
+
+['from','to','sort'].forEach(id=>$(id).addEventListener('input',()=>pois.length&&render()));
+
+function render(){
+  const from=$('from').value===''?0:+$('from').value;
+  const to=$('to').value===''?Infinity:+$('to').value;
+  const on=new Set([...$('chips').querySelectorAll('input:checked')].map(i=>i.value));
+  let list=pois.filter(p=>on.has(p.cat)&&p.km>=from&&p.km<=to);
+  list.sort($('sort').value==='dist'?(a,b)=>a.dist-b.dist:(a,b)=>a.km-b.km);
+  $('count').textContent=`${list.length} resultaten`;
+  $('list').innerHTML=list.map(card).join('')||'<p class="sub">Geen POI’s met deze instellingen. Pas het km-bereik of de categorieën aan.</p>';
+}
+
+function card(p){
+  const name=p.name||'(naamloos)';
+  const q=(p.name?p.name+' ':'')+p.la.toFixed(6)+','+p.lo.toFixed(6);
+  const url='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(q);
+  const h=p.tags.opening_hours;
+  const hours=h?esc(h).replace(/;\s*/g,'<br>'):'<span class="none">Niet bekend in OpenStreetMap</span>';
+  const dist=p.dist<1000?Math.round(p.dist)+' m':(p.dist/1000).toFixed(1)+' km';
+  return `<article class="poi">
+    <div class="top"><div><div class="type">${esc(CATS[p.cat])}</div><div class="name">${esc(name)}</div></div>
+    <div class="km">km ${p.km.toFixed(1)}</div></div>
+    <div class="meta"><span>Afstand tot route: <b>${dist}</b></span><span>Nog <b>${p.toEnd.toFixed(1)} km</b> tot einde route</span></div>
+    <div class="hours"><b>Openingstijden:</b><br>${hours}</div>
+    <a class="maps" href="${url}" target="_blank" rel="noopener">Open in Google Maps</a>
+  </article>`;
+}
+</script>
+</body>
+</html>
